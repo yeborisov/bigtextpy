@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# pytest
+.pytest_cache/
+.cache/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+
+# GitHub Copilot / AI artifacts
+.github/
+
+# Generated corpus data
+sample_corpus/
+
+# Distribution
+dist/
+build/
+*.egg-info/
