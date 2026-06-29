@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>bigtextpy</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reset.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/theme/moon.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/highlight/monokai.css">
+  <style>
+    .reveal pre code { font-size: 0.75em; line-height: 1.4; }
+    .reveal h1 { font-size: 2em; }
+    .reveal h2 { font-size: 1.4em; color: #aad4f5; }
+    .label { display: inline-block; background: #2a4a6b; border-radius: 4px; padding: 2px 10px; font-size: 0.7em; vertical-align: middle; margin-left: 8px; }
+    table.methods { width: 100%; font-size: 0.75em; border-collapse: collapse; }
+    table.methods td, table.methods th { padding: 8px 12px; border: 1px solid #444; text-align: left; }
+    table.methods th { background: #1a3a5c; }
+    .good { color: #7ec8a0; }
+    .bad  { color: #e07070; }
+  </style>
+</head>
+<body>
+<div class="reveal">
+<div class="slides">
+
+  <!-- 1 -->
+  <section>
+    <h1>bigtextpy</h1>
+    <p>Serial vs parallel text processing in Python</p>
+    <p><small>word-frequency counting across large corpora</small></p>
+  </section>
+
+  <!-- 2 -->
+  <section>
+    <h2>The problem</h2>
+    <p>Count word frequencies across files with millions of lines.</p>
+    <ul>
+      <li>Single large file, line-by-line processing</li>
+      <li>Pure Python — no numpy, no pandas</li>
+      <li>How much does parallelism actually help?</li>
+    </ul>
+  </section>
+
+  <!-- 3 -->
+  <section>
+    <h2>Pipeline</h2>
+    <pre><code class="python" data-trim>
+def default_worker(line: str) -> Counter:
+    tokens = tokenize(line)
+    return Counter(tokens)
+    </code></pre>
+    <p><small>Each line → tokenize → <code>Counter</code>. Results merged into one total.</small></p>
+  </section>
+
+  <!-- 4 — serial -->
+  <section>
+    <h2>Serial <span class="label">baseline</span></h2>
+    <pre><code class="python" data-trim>
+def process_serial(path, limit=None, worker=default_worker):
+    total = Counter()
+    for line in read_lines(path, limit=limit):
+        total.update(worker(line))
+    return total, lines, elapsed
+    </code></pre>
+    <ul>
+      <li class="good">Simple, predictable</li>
+      <li class="bad">One core only</li>
+    </ul>
+  </section>
+
+  <!-- 5 — multiprocessing -->
+  <section>
+    <h2>Multiprocessing</h2>
+    <pre><code class="python" data-trim>
+def process_multiprocessing(path, workers=None, limit=None):
+    workers = workers or max(1, cpu_count() - 1)
+    with Pool(processes=workers) as p:
+        for res in p.imap_unordered(
+            _worker_wrapper,
+            read_lines(path, limit=limit),
+            chunksize=100
+        ):
+            total.update(res)
+    </code></pre>
+    <ul>
+      <li class="good">Bypasses the GIL — true parallelism</li>
+      <li class="bad">Spawn + pickle overhead per chunk</li>
+    </ul>
+  </section>
+
+  <!-- 6 — threadpool -->
+  <section>
+    <h2>ThreadPoolExecutor</h2>
+    <pre><code class="python" data-trim>
+def process_threadpool(path, workers=None, limit=None):
+    workers = workers or max(2, cpu_count())
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [
+            ex.submit(default_worker, line)
+            for line in read_lines(path, limit=limit)
+        ]
+        for fut in as_completed(futures):
+            total.update(fut.result())
+    </code></pre>
+    <ul>
+      <li class="good">Low spawn overhead</li>
+      <li class="bad">GIL limits CPU-bound gains</li>
+    </ul>
+  </section>
+
+  <!-- 7 — streaming -->
+  <section>
+    <h2>Streaming</h2>
+    <pre><code class="python" data-trim>
+def process_streaming(path, limit=None):
+    for line in read_lines(path, limit=limit):
+        yield default_worker(line)
+    </code></pre>
+    <ul>
+      <li class="good">Constant memory — never loads full file</li>
+      <li class="good">Pipeline-friendly</li>
+      <li class="bad">Serial throughput</li>
+    </ul>
+  </section>
+
+  <!-- 8 — comparison -->
+  <section>
+    <h2>Tradeoffs</h2>
+    <table class="methods">
+      <thead>
+        <tr><th>Method</th><th>Parallelism</th><th>Memory</th><th>Best for</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>serial</td><td>—</td><td>low</td><td>small files, debugging</td></tr>
+        <tr><td>multiprocessing</td><td>true (multi-core)</td><td>medium</td><td>CPU-bound, large files</td></tr>
+        <tr><td>threadpool</td><td>I/O only (GIL)</td><td>medium</td><td>I/O-bound tasks</td></tr>
+        <tr><td>streaming</td><td>—</td><td>minimal</td><td>huge files, pipelines</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 9 — benchmark CLI -->
+  <section>
+    <h2>Benchmark harness</h2>
+    <pre><code class="bash" data-trim>
+# generate corpus
+python tools/generate_corpus.py --lines 100000 sample_corpus/large.txt
+
+# compare methods
+python -m src.bench --file sample_corpus/large.txt --method serial
+python -m src.bench --file sample_corpus/large.txt --method multiprocessing --workers 4
+python -m src.bench --file sample_corpus/large.txt --method threadpool --workers 4
+    </code></pre>
+    <p><small>Output: <code>method=... lines=... time=...s lines/sec=...</code></small></p>
+  </section>
+
+  <!-- 10 -->
+  <section>
+    <h2>Key takeaway</h2>
+    <p>For CPU-bound Python work on large text:</p>
+    <ul>
+      <li><strong>multiprocessing</strong> wins on throughput</li>
+      <li><strong>streaming</strong> wins on memory</li>
+      <li>threads rarely help due to the GIL</li>
+    </ul>
+    <br><br>
+    <p><small><a href="https://github.com/yeborisov/bigtextpy">github.com/yeborisov/bigtextpy</a></small></p>
+  </section>
+
+</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/highlight/highlight.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/plugin/notes/notes.js"></script>
+<script>
+  Reveal.initialize({
+    hash: true,
+    transition: 'slide',
+    plugins: [RevealHighlight, RevealNotes]
+  });
+</script>
+</body>
+</html>
